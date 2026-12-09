@@ -1,0 +1,813 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using VMS.TPS.Common.Model.API;
+using VMS.TPS.Common.Model.Types;
+
+// ==============================================================================
+// <copyright file="Rx2ClearCheck.cs" company="">
+//     Copyright (c) 2026 Xueyan Lu. All rights reserved.
+// </copyright>
+// <author>Xueyan Lu</author>
+// <description>
+//     Exports Aria Draft Prescriptions to ClearCheck CSV format.
+//     Automatically handles Target/OAR routing, Gy->cGy conversion, and 
+//     complex FreeText constraint parsing (Dose, Volume, MVS constraints).
+// </description>
+// <history>
+//     v1.0.0.1 - 2026-11-03 - Initial Release.
+// </history>
+// ==============================================================================
+
+// TODO: Replace the following version attributes by creating AssemblyInfo.cs. You can do this in the properties of the Visual Studio project.
+// --- THESE TAGS BAKE THE INFO INTO THE COMPILED .DLL FILE ---
+[assembly: AssemblyTitle("Rx2ClearCheck")]
+[assembly: AssemblyDescription("Exports Aria Draft Prescriptions to ClearCheck CSV")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("Xueyan Lu")]
+[assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
+[assembly: AssemblyProduct("ESAPI Prescriptions Export")]
+[assembly: AssemblyTrademark("")]
+[assembly: AssemblyCulture("")]
+[assembly: AssemblyVersion("1.0.0.1")]
+[assembly: AssemblyFileVersion("1.0.0.1")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
+
+
+namespace VMS.TPS
+{
+    public class Script
+    {
+        public void Execute(ScriptContext context)
+        {
+            try
+            {
+                if (context.Patient == null)
+                {
+                    MessageBox.Show("Please open a patient first.");
+                    return;
+                }
+
+                List<RTPrescription> draftPrescriptions = new List<RTPrescription>();
+                foreach (var course in context.Patient.Courses)
+                {
+                    if (course.TreatmentPhases != null)
+                    {
+                        foreach (var phase in course.TreatmentPhases)
+                        {
+                            if (phase.Prescriptions != null)
+                            {
+                                foreach (var rx in phase.Prescriptions)
+                                {
+                                    if (rx.Status.ToString().Equals("Draft", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        draftPrescriptions.Add(rx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (draftPrescriptions.Count == 0)
+                {
+                    MessageBox.Show("No Draft prescriptions found for this patient's courses.");
+                    return;
+                }
+
+                string exportDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                int exportedCount = 0;
+                List<string> finalGlobalWarnings = new List<string>();
+
+                foreach (var rx in draftPrescriptions)
+                {
+                    StringBuilder csv = new StringBuilder();
+                    string rxName = !string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id;
+                    List<string> localRxWarnings = new List<string>();
+
+                    RTPrescriptionTarget primaryTarget = null;
+                    double minTotalDose = double.MaxValue;
+                    string minTargetRxId = "";
+
+                    // Scan all Targets to find the lowest Total Dose and its TargetId
+                    if (rx.Targets != null)
+                    {
+                        foreach (var target in rx.Targets)
+                        {
+                            double currentDose = -1.0;
+
+                            if (target.DosePerFraction != null && !double.IsNaN(target.DosePerFraction.Dose) && target.DosePerFraction.Dose > 0)
+                            {
+                                currentDose = target.DosePerFraction.Dose * target.NumberOfFractions;
+                                string unitStr = target.DosePerFraction.UnitAsString ?? "";
+
+                                if (unitStr.Replace(" ", "").Equals("Gy", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    currentDose *= 100.0;
+                                }
+                            }
+
+                            if (currentDose > 0 && currentDose < minTotalDose)
+                            {
+                                minTotalDose = currentDose;
+                                primaryTarget = target;
+                                minTargetRxId = target.TargetId.Trim().Replace(" ", "_");
+                            }
+                        }
+                    }
+
+                    if (minTotalDose == double.MaxValue) minTotalDose = -1.0;
+
+                    string headerTotalDoseStr = "";
+                    string headerFractionsStr = "";
+                    string headerDosePerFxStr = "";
+
+                    if (primaryTarget != null && primaryTarget.DosePerFraction != null)
+                    {
+                        double headerTotalDoseRaw = primaryTarget.DosePerFraction.Dose * primaryTarget.NumberOfFractions;
+                        double headerFractions = primaryTarget.NumberOfFractions;
+                        double headerDosePerFx = primaryTarget.DosePerFraction.Dose;
+
+                        string unitStr = primaryTarget.DosePerFraction.UnitAsString ?? "";
+                        if (unitStr.Replace(" ", "").Equals("Gy", StringComparison.OrdinalIgnoreCase))
+                        {
+                            headerTotalDoseRaw *= 100.0;
+                            headerDosePerFx *= 100.0;
+                        }
+
+                        if (!double.IsNaN(headerTotalDoseRaw)) headerTotalDoseStr = headerTotalDoseRaw.ToString("0.###", CultureInfo.InvariantCulture);
+                        if (!double.IsNaN(headerFractions)) headerFractionsStr = headerFractions.ToString("0.###", CultureInfo.InvariantCulture);
+                        if (!double.IsNaN(headerDosePerFx)) headerDosePerFxStr = headerDosePerFx.ToString("0.###", CultureInfo.InvariantCulture);
+                    }
+
+                    csv.AppendLine("\"#ConstraintsTemplate\"");
+                    csv.AppendLine("\"\"");
+                    csv.AppendLine($"\"TemplateName\",\"{rxName}\"");
+                    csv.AppendLine("\"IsTemplateActive\",\"True\"");
+                    csv.AppendLine("\"IsBedTemplate\",\"False\"");
+                    csv.AppendLine("\"IsEqd2Template\",\"False\"");
+                    csv.AppendLine("\"TemplateApprovalStatus\",\"Unapproved\"");
+                    csv.AppendLine("\"UseEclipsePlanPrescription\",\"False\"");
+                    csv.AppendLine($"\"EclipsePlanTotalDose\",\"{headerTotalDoseStr}\"");
+                    csv.AppendLine($"\"EclipsePlanNumberOfFractions\",\"{headerFractionsStr}\"");
+                    csv.AppendLine($"\"EclipsePlanDosePerFraction\",\"{headerDosePerFxStr}\"");
+                    csv.AppendLine("\"EclipsePlanPrescribedPercentage\",\"100\"");
+                    csv.AppendLine("\"EclipsePlanNormalizationValue\",\"\"");
+                    csv.AppendLine("\"TemplateNotes\",\"\"");
+                    csv.AppendLine("\"\"");
+                    csv.AppendLine("\"PriorityLevel\",\"StructureId\",\"StructureAliases\",\"StructureIdInPlan\",\"StructureType\",\"PrescriptionId\",\"PrescriptionTotalDose\",\"ConstraintType\",\"GreaterLessThan\",\"DoseIdeal\",\"DoseLimit\",\"IsDoseRelative\",\"VolumeIdeal\",\"VolumeLimit\",\"VolumeAbsOrRel\",\"AlphaBetaRatio\",\"IsGuidelineConditionOnly\",\"IsReportOnly\",\"Comment\",\"JsonBlob\"");
+
+                    int priorityLevel = 1;
+                    HashSet<string> uniqueConstraintLines = new HashSet<string>();
+
+                    string minTotalDoseSafeStr = "";
+                    if (minTotalDose > 0) minTotalDoseSafeStr = minTotalDose.ToString("0.###", CultureInfo.InvariantCulture);
+
+                    // --- 1. PROCESS TARGETS (Red Box) ---
+                    if (rx.Targets != null)
+                    {
+                        foreach (var target in rx.Targets)
+                        {
+                            string cleanTargetId = target.TargetId.Trim().Replace(" ", "_");
+
+                            if (!HasAnyNonEmptyConstraint(target.Constraints))
+                            {
+                                localRxWarnings.Add($"[{cleanTargetId}] -> No constraint");
+                                continue;
+                            }
+
+                            double targetTotalDose = double.NaN;
+                            if (target.DosePerFraction != null && !double.IsNaN(target.DosePerFraction.Dose))
+                            {
+                                targetTotalDose = target.DosePerFraction.Dose * target.NumberOfFractions;
+                                string unitStr = target.DosePerFraction.UnitAsString ?? "";
+
+                                if (unitStr.Replace(" ", "").Equals("Gy", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    targetTotalDose *= 100.0;
+                                }
+                            }
+
+                            // Keep target's own dose; only inherit minTotalDose if undefined
+                            if (double.IsNaN(targetTotalDose) || targetTotalDose <= 0)
+                            {
+                                targetTotalDose = minTotalDose;
+                            }
+
+                            string rxTotalDoseSafeStr = "";
+                            if (!double.IsNaN(targetTotalDose) && targetTotalDose > 0)
+                            {
+                                rxTotalDoseSafeStr = targetTotalDose.ToString("0.###", CultureInfo.InvariantCulture);
+                            }
+
+                            foreach (var constraint in target.Constraints)
+                            {
+                                string csvLine = ParseConstraintToCsv(constraint, priorityLevel, cleanTargetId, "Target", cleanTargetId, rxTotalDoseSafeStr, minTargetRxId, minTotalDoseSafeStr, ref localRxWarnings);
+                                if (!string.IsNullOrEmpty(csvLine))
+                                {
+                                    string lineContent = csvLine.Substring(csvLine.IndexOf(','));
+                                    if (!uniqueConstraintLines.Contains(lineContent))
+                                    {
+                                        uniqueConstraintLines.Add(lineContent);
+                                        csv.AppendLine(csvLine);
+                                        priorityLevel++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- 2. PROCESS UN-LEVELED TARGETS (Hidden Green Box PTVs) ---
+                    if (rx.TargetConstraintsWithoutTargetLevel != null)
+                    {
+                        foreach (var target in rx.TargetConstraintsWithoutTargetLevel)
+                        {
+                            string cleanTargetId = target.TargetId.Trim().Replace(" ", "_");
+
+                            if (!HasAnyNonEmptyConstraint(target.Constraints))
+                            {
+                                localRxWarnings.Add($"[{cleanTargetId}] -> No constraint");
+                                continue;
+                            }
+
+                            string rxTotalDoseSafeStr = minTotalDoseSafeStr;
+
+                            foreach (var constraint in target.Constraints)
+                            {
+                                string csvLine = ParseConstraintToCsv(constraint, priorityLevel, cleanTargetId, "Target", cleanTargetId, rxTotalDoseSafeStr, minTargetRxId, minTotalDoseSafeStr, ref localRxWarnings);
+                                if (!string.IsNullOrEmpty(csvLine))
+                                {
+                                    string lineContent = csvLine.Substring(csvLine.IndexOf(','));
+                                    if (!uniqueConstraintLines.Contains(lineContent))
+                                    {
+                                        uniqueConstraintLines.Add(lineContent);
+                                        csv.AppendLine(csvLine);
+                                        priorityLevel++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- 3. PROCESS OARS ---
+                    if (rx.OrgansAtRisk != null)
+                    {
+                        foreach (var oar in rx.OrgansAtRisk)
+                        {
+                            List<string> structureIds = ParseStructureIds(oar.OrganAtRiskId);
+
+                            foreach (var structureId in structureIds)
+                            {
+                                if (!HasAnyNonEmptyConstraint(oar.Constraints))
+                                {
+                                    localRxWarnings.Add($"[{structureId}] -> No constraint");
+                                    continue;
+                                }
+
+                                string sType = "Oar";
+                                string sIdUpper = structureId.ToUpper();
+
+                                string baseRxId = "";
+                                string baseRxDose = "";
+
+                                if (sIdUpper.StartsWith("PTV") || sIdUpper.StartsWith("CTV") || sIdUpper.StartsWith("GTV"))
+                                {
+                                    sType = "Target";
+                                    baseRxId = structureId;
+                                    baseRxDose = minTotalDoseSafeStr;
+                                }
+
+                                foreach (var constraint in oar.Constraints)
+                                {
+                                    string csvLine = ParseConstraintToCsv(constraint, priorityLevel, structureId, sType, baseRxId, baseRxDose, minTargetRxId, minTotalDoseSafeStr, ref localRxWarnings);
+
+                                    if (!string.IsNullOrEmpty(csvLine))
+                                    {
+                                        string lineContent = csvLine.Substring(csvLine.IndexOf(','));
+                                        if (!uniqueConstraintLines.Contains(lineContent))
+                                        {
+                                            uniqueConstraintLines.Add(lineContent);
+                                            csv.AppendLine(csvLine);
+                                            priorityLevel++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    foreach (var w in localRxWarnings)
+                    {
+                        if (!finalGlobalWarnings.Contains(w)) finalGlobalWarnings.Add(w);
+                    }
+
+                    string cleanRxName = string.Join("_", rxName.Split(Path.GetInvalidFileNameChars()));
+                    string filePath = Path.Combine(exportDirectory, $"{context.Patient.Id}_{cleanRxName}_ClearCheck.csv");
+                    File.WriteAllText(filePath, csv.ToString());
+                    exportedCount++;
+                }
+
+                string msg = $"Successfully exported {exportedCount} Draft prescription(s) to your Documents of this Aria server.";
+
+                if (finalGlobalWarnings.Count > 0)
+                {
+                    msg += "\n\nUnidentified constraints below:\n" + string.Join("\n", finalGlobalWarnings);
+                }
+
+                MessageBox.Show(msg, "Export Summary");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"CRASH REPORT: An unexpected error occurred.\n\n{ex.Message}\n\n{ex.StackTrace}", "Script Error");
+            }
+        }
+
+        // --- Helper Methods ---
+
+        private bool HasAnyNonEmptyConstraint(IEnumerable<RTPrescriptionConstraint> constraints)
+        {
+            if (constraints == null || !constraints.Any()) return false;
+
+            int validCount = 0;
+            foreach (var c in constraints)
+            {
+                string origType = c.ConstraintType.ToString();
+
+                if (origType.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                    origType.Equals("Unspecified", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string v1 = c.Value1?.ToString() ?? "";
+                string v2 = c.Value2?.ToString() ?? "";
+                string u1 = c.Unit1 ?? "";
+                string u2 = c.Unit2 ?? "";
+
+                if (v1.Equals("NaN", StringComparison.OrdinalIgnoreCase)) v1 = "";
+                if (v2.Equals("NaN", StringComparison.OrdinalIgnoreCase)) v2 = "";
+
+                if (origType.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(v1) || !string.IsNullOrWhiteSpace(v2) ||
+                        !string.IsNullOrWhiteSpace(u1) || !string.IsNullOrWhiteSpace(u2))
+                    {
+                        validCount++;
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(v1) || !string.IsNullOrWhiteSpace(v2))
+                    {
+                        validCount++;
+                    }
+                }
+            }
+
+            return validCount > 0;
+        }
+
+        private List<string> ParseStructureIds(string originalId)
+        {
+            List<string> ids = new List<string>();
+            if (string.IsNullOrWhiteSpace(originalId)) return ids;
+
+            string cleanId = originalId.Trim();
+            bool hasEach = cleanId.IndexOf("each", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isKidney = cleanId.IndexOf("kidney", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isParotid = cleanId.IndexOf("parotid", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (isKidney && hasEach)
+            {
+                ids.Add("Kidney_L");
+                ids.Add("Kidney_R");
+            }
+            else if (isParotid && hasEach)
+            {
+                ids.Add("Parotid_L");
+                ids.Add("Parotid_R");
+            }
+            else
+            {
+                ids.Add(Regex.Replace(cleanId, @"\s+", "_"));
+            }
+            return ids;
+        }
+
+        private void ParseStandardDose(string val, string unit, out string limit, out string isRelative)
+        {
+            limit = "";
+            isRelative = "False";
+            if (string.IsNullOrWhiteSpace(val)) return;
+
+            string safeUnit = (unit ?? "").Replace(" ", "");
+
+            if (safeUnit.Equals("%", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(safeUnit))
+                isRelative = "True";
+
+            bool isGy = safeUnit.Equals("Gy", StringComparison.OrdinalIgnoreCase);
+
+            string cleanVal = Regex.Replace(val, @"[^0-9\.]", "");
+            if (double.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out double numericVal))
+            {
+                numericVal = Math.Truncate(numericVal * 1000.0) / 1000.0;
+                if (isGy) numericVal *= 100.0;
+                limit = numericVal.ToString("0.###", CultureInfo.InvariantCulture);
+            }
+        }
+
+        private void ParseStandardVolume(string val, string unit, out string limit, out string isRelative)
+        {
+            limit = "";
+            isRelative = "AbsoluteCc";
+            if (string.IsNullOrWhiteSpace(val)) return;
+
+            string safeUnit = (unit ?? "").Replace(" ", "");
+
+            if (safeUnit.Equals("%", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(safeUnit))
+                isRelative = "Relative";
+
+            string cleanVal = Regex.Replace(val, @"[^0-9\.]", "");
+            if (double.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out double numericVal))
+            {
+                numericVal = Math.Truncate(numericVal * 1000.0) / 1000.0;
+                limit = numericVal.ToString("0.###", CultureInfo.InvariantCulture);
+            }
+        }
+
+        private string ParseConstraintToCsv(RTPrescriptionConstraint constraint, int priority, string structureId, string structureType, string baseRxId, string baseRxDose, string minTargetRxId, string minTotalDoseSafeStr, ref List<string> warnings)
+        {
+            string origType = constraint.ConstraintType.ToString();
+
+            string val1 = constraint.Value1?.ToString() ?? "";
+            if (val1.Equals("NaN", StringComparison.OrdinalIgnoreCase)) val1 = "";
+
+            string val2 = constraint.Value2?.ToString() ?? "";
+            if (val2.Equals("NaN", StringComparison.OrdinalIgnoreCase)) val2 = "";
+
+            string unit1 = constraint.Unit1 ?? "";
+            string unit2 = constraint.Unit2 ?? "";
+
+            if (origType.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(val1) && string.IsNullOrWhiteSpace(val2) &&
+                    string.IsNullOrWhiteSpace(unit1) && string.IsNullOrWhiteSpace(unit2))
+                {
+                    return string.Empty;
+                }
+            }
+
+            // ==========================================
+            // BRANCH 1: STANDARD ARIA CONSTRAINTS
+            // ==========================================
+            if (!origType.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
+            {
+                string constraintType = "";
+                string greaterLessThan = "Less";
+                string doseLimit = "";
+                string isDoseRelative = "False";
+                string volumeLimit = "";
+                string volumeAbsOrRel = "AbsoluteCc";
+
+                if (origType.Contains("Minimum")) greaterLessThan = "Greater";
+                else if (origType.Contains("Maximum")) greaterLessThan = "Less";
+
+                if (structureType.Equals("Target", StringComparison.OrdinalIgnoreCase) &&
+                    (origType.Contains("DvhVolume") || origType.Contains("DvhDose")))
+                {
+                    constraintType = "Volume";
+
+                    if (origType.Contains("DvhDose"))
+                    {
+                        ParseStandardVolume(val1, unit1, out volumeLimit, out volumeAbsOrRel);
+                        ParseStandardDose(val2, unit2, out doseLimit, out isDoseRelative);
+                    }
+                    else
+                    {
+                        ParseStandardDose(val1, unit1, out doseLimit, out isDoseRelative);
+                        ParseStandardVolume(val2, unit2, out volumeLimit, out volumeAbsOrRel);
+                    }
+                    if (string.IsNullOrEmpty(doseLimit) || string.IsNullOrEmpty(volumeLimit)) return string.Empty;
+                }
+                else
+                {
+                    if (origType.Contains("DvhVolume"))
+                    {
+                        constraintType = "Volume";
+                        ParseStandardDose(val1, unit1, out doseLimit, out isDoseRelative);
+                        ParseStandardVolume(val2, unit2, out volumeLimit, out volumeAbsOrRel);
+                        if (string.IsNullOrEmpty(doseLimit) || string.IsNullOrEmpty(volumeLimit)) return string.Empty;
+                    }
+                    else if (origType.Contains("DvhDose"))
+                    {
+                        constraintType = "Dose";
+                        ParseStandardVolume(val1, unit1, out volumeLimit, out volumeAbsOrRel);
+                        ParseStandardDose(val2, unit2, out doseLimit, out isDoseRelative);
+                        if (string.IsNullOrEmpty(doseLimit) || string.IsNullOrEmpty(volumeLimit)) return string.Empty;
+                    }
+                    else if (origType.Contains("Dose") && !origType.Contains("Dvh"))
+                    {
+                        constraintType = "Max";
+                        if (origType.Contains("Minimum")) constraintType = "Min";
+                        if (origType.Contains("Mean")) constraintType = "Mean";
+
+                        ParseStandardDose(val1, unit1, out doseLimit, out isDoseRelative);
+                        volumeAbsOrRel = "AbsoluteCc";
+                        if (string.IsNullOrEmpty(doseLimit)) return string.Empty;
+                    }
+                    else
+                    {
+                        return string.Empty;
+                    }
+                }
+
+                string stdRxId = baseRxId;
+                string stdRxDose = baseRxDose;
+                if (structureType.Equals("Oar", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (isDoseRelative.Equals("True", StringComparison.OrdinalIgnoreCase))
+                    {
+                        stdRxId = minTargetRxId;
+                        stdRxDose = minTotalDoseSafeStr;
+                    }
+                    else
+                    {
+                        stdRxId = "";
+                        stdRxDose = "";
+                    }
+                }
+
+                return $"\"{priority}\",\"{structureId}\",\"\",\"{structureId}\",\"{structureType}\",\"{stdRxId}\",\"{stdRxDose}\",\"{constraintType}\",\"{greaterLessThan}\",\"\",\"{doseLimit}\",\"{isDoseRelative}\",\"\",\"{volumeLimit}\",\"{volumeAbsOrRel}\",\"\",\"False\",\"False\",\"\",\"\"";
+            }
+
+            // ==========================================
+            // BRANCH 2: FREETEXT CONSTRAINTS (Strict Rule 6a & 6b)
+            // ==========================================
+            string rawInputFull = $"{val1}{unit1} < {val2}{unit2}";
+            string warningFormatted = $"[{structureId}] -> {rawInputFull}";
+
+            // Strip null spaces
+            string leftNoSpace = Regex.Replace(val1 + unit1, @"\s+", "");
+            string rightNoSpace = Regex.Replace(val2 + unit2, @"\s+", "");
+
+            // Only MVS is allowed to contain '>'
+            bool isMvsCandidate = leftNoSpace.StartsWith("mvs", StringComparison.OrdinalIgnoreCase);
+            if (!isMvsCandidate && (leftNoSpace.Contains(">") || rightNoSpace.Contains(">")))
+            {
+                warnings.Add(warningFormatted);
+                return string.Empty;
+            }
+
+            string ftConstraintType = "";
+            string ftGreaterLessThan = "Less";
+            string ftDoseIdeal = "";
+            string ftDoseLimit = "";
+            string ftIsDoseRelative = "False";
+            string ftVolumeIdeal = "";
+            string ftVolumeLimit = "";
+            string ftVolumeAbsOrRel = "AbsoluteCc";
+
+            // Pattern A Left: ^(D|V|MVS)(\d+(\.\d+)?(-\d+(\.\d+)?)?)(%|cc|cGy|Gy)$
+            Match matchTypeALeft = Regex.Match(leftNoSpace, @"^(?<type>D|V|MVS)(?<num1>\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?<unit1>%|cc|cGy|Gy)$", RegexOptions.IgnoreCase);
+
+            // Pattern B Left: ^(mean|max)$
+            Match matchTypeBLeft = Regex.Match(leftNoSpace, @"^(?<type>mean|max)$", RegexOptions.IgnoreCase);
+
+            if (matchTypeALeft.Success)
+            {
+                string typeStr = matchTypeALeft.Groups["type"].Value.ToUpperInvariant();
+                string num1Str = matchTypeALeft.Groups["num1"].Value;
+                string u1Str = matchTypeALeft.Groups["unit1"].Value;
+
+                // Ignore '>' sign for MVS constraints
+                string cleanedRightForA = typeStr == "MVS" ? rightNoSpace.Replace(">", "") : rightNoSpace;
+
+                Match matchTypeARight = Regex.Match(cleanedRightForA, @"^(?<num2>\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?<unit2>%|cc|cGy|Gy)$", RegexOptions.IgnoreCase);
+                if (!matchTypeARight.Success)
+                {
+                    warnings.Add(warningFormatted);
+                    return string.Empty;
+                }
+
+                string num2Str = matchTypeARight.Groups["num2"].Value;
+                string u2Str = matchTypeARight.Groups["unit2"].Value;
+
+                bool u1IsDoseUnit = IsDoseUnit(u1Str);     // Gy, cGy, %
+                bool u1IsVolUnit = IsVolumeUnit(u1Str);    // cc, %
+                bool u2IsDoseUnit = IsDoseUnit(u2Str);     // Gy, cGy, %
+                bool u2IsVolUnit = IsVolumeUnit(u2Str);    // cc, %
+
+                if (typeStr == "V")
+                {
+                    // V: Left must be Dose (Gy, cGy, %), Right must be Volume (cc, %)
+                    if (!u1IsDoseUnit || !u2IsVolUnit)
+                    {
+                        warnings.Add(warningFormatted);
+                        return string.Empty;
+                    }
+
+                    ftConstraintType = "Volume";
+                    ftGreaterLessThan = "Less";
+
+                    if (!ParseRangeNumbers(num1Str, u1Str, "Less", out ftDoseIdeal, out ftDoseLimit) ||
+                        !ParseRangeNumbers(num2Str, u2Str, "Less", out ftVolumeIdeal, out ftVolumeLimit))
+                    {
+                        warnings.Add(warningFormatted);
+                        return string.Empty;
+                    }
+
+                    ftVolumeAbsOrRel = u2Str.Equals("%", StringComparison.OrdinalIgnoreCase) ? "Relative" : "AbsoluteCc";
+                }
+                else if (typeStr == "D")
+                {
+                    // D: Left must be Volume (cc, %), Right must be Dose (Gy, cGy, %)
+                    if (!u1IsVolUnit || !u2IsDoseUnit)
+                    {
+                        warnings.Add(warningFormatted);
+                        return string.Empty;
+                    }
+
+                    ftConstraintType = "Dose";
+                    ftGreaterLessThan = "Less";
+
+                    if (!ParseRangeNumbers(num1Str, u1Str, "Less", out ftVolumeIdeal, out ftVolumeLimit) ||
+                        !ParseRangeNumbers(num2Str, u2Str, "Less", out ftDoseIdeal, out ftDoseLimit))
+                    {
+                        warnings.Add(warningFormatted);
+                        return string.Empty;
+                    }
+
+                    ftVolumeAbsOrRel = u1Str.Equals("%", StringComparison.OrdinalIgnoreCase) ? "Relative" : "AbsoluteCc";
+                }
+                else if (typeStr == "MVS")
+                {
+                    ftConstraintType = "MinVolumeSpared";
+                    ftGreaterLessThan = "Greater";
+
+                    // Standard MVS: Left = Dose, Right = Volume
+                    if (u1IsDoseUnit && u2IsVolUnit)
+                    {
+                        if (!ParseRangeNumbers(num1Str, u1Str, "Less", out ftDoseIdeal, out ftDoseLimit) ||
+                            !ParseRangeNumbers(num2Str, u2Str, "Greater", out ftVolumeIdeal, out ftVolumeLimit))
+                        {
+                            warnings.Add(warningFormatted);
+                            return string.Empty;
+                        }
+
+                        ftVolumeAbsOrRel = u2Str.Equals("%", StringComparison.OrdinalIgnoreCase) ? "Relative" : "AbsoluteCc";
+                    }
+                    // Swapped MVS: Left = Volume, Right = Dose
+                    else if (u1IsVolUnit && u2IsDoseUnit)
+                    {
+                        if (!ParseRangeNumbers(num1Str, u1Str, "Greater", out ftVolumeIdeal, out ftVolumeLimit) ||
+                            !ParseRangeNumbers(num2Str, u2Str, "Less", out ftDoseIdeal, out ftDoseLimit))
+                        {
+                            warnings.Add(warningFormatted);
+                            return string.Empty;
+                        }
+
+                        ftVolumeAbsOrRel = u1Str.Equals("%", StringComparison.OrdinalIgnoreCase) ? "Relative" : "AbsoluteCc";
+                    }
+                    else
+                    {
+                        warnings.Add(warningFormatted);
+                        return string.Empty;
+                    }
+                }
+
+                // Rule 6 Relative Dose check: if neither unit1 nor unit2 is cGy or Gy, it is relative dose
+                bool hasAbsDoseUnit = IsGyOrCGy(u1Str) || IsGyOrCGy(u2Str);
+                ftIsDoseRelative = hasAbsDoseUnit ? "False" : "True";
+            }
+            else if (matchTypeBLeft.Success)
+            {
+                string typeStr = matchTypeBLeft.Groups["type"].Value.ToLowerInvariant();
+
+                // Pattern B Right: ^(\d+(\.\d+)?(-\d+(\.\d+)?)?)(%Rx|%|cGy|Gy)$
+                Match matchTypeBRight = Regex.Match(rightNoSpace, @"^(?<num>\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?<unit>%Rx|%|cGy|Gy)$", RegexOptions.IgnoreCase);
+                if (!matchTypeBRight.Success)
+                {
+                    warnings.Add(warningFormatted);
+                    return string.Empty;
+                }
+
+                string numStr = matchTypeBRight.Groups["num"].Value;
+                string uStr = matchTypeBRight.Groups["unit"].Value;
+
+                ftConstraintType = typeStr == "mean" ? "Mean" : "Max";
+                ftGreaterLessThan = "Less";
+                ftVolumeAbsOrRel = "AbsoluteCc";
+
+                if (!ParseRangeNumbers(numStr, uStr, "Less", out ftDoseIdeal, out ftDoseLimit))
+                {
+                    warnings.Add(warningFormatted);
+                    return string.Empty;
+                }
+
+                // Rule 6 Relative Dose check: if unit is not cGy or Gy, it is relative dose
+                bool hasAbsDoseUnit = IsGyOrCGy(uStr);
+                ftIsDoseRelative = hasAbsDoseUnit ? "False" : "True";
+            }
+            else
+            {
+                warnings.Add(warningFormatted);
+                return string.Empty;
+            }
+
+            // Link OAR relative dose rows to the lowest prescribed target dose
+            string finalRxId = baseRxId;
+            string finalRxDose = baseRxDose;
+
+            if (structureType.Equals("Oar", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ftIsDoseRelative.Equals("True", StringComparison.OrdinalIgnoreCase))
+                {
+                    finalRxId = minTargetRxId;
+                    finalRxDose = minTotalDoseSafeStr;
+                }
+                else
+                {
+                    finalRxId = "";
+                    finalRxDose = "";
+                }
+            }
+
+            return $"\"{priority}\",\"{structureId}\",\"\",\"{structureId}\",\"{structureType}\",\"{finalRxId}\",\"{finalRxDose}\",\"{ftConstraintType}\",\"{ftGreaterLessThan}\",\"{ftDoseIdeal}\",\"{ftDoseLimit}\",\"{ftIsDoseRelative}\",\"{ftVolumeIdeal}\",\"{ftVolumeLimit}\",\"{ftVolumeAbsOrRel}\",\"\",\"False\",\"False\",\"\",\"\"";
+        }
+
+        private bool IsGyOrCGy(string unit)
+        {
+            return unit.Equals("Gy", StringComparison.OrdinalIgnoreCase) ||
+                   unit.Equals("cGy", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool IsDoseUnit(string unit)
+        {
+            return IsGyOrCGy(unit) || unit.Equals("%", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool IsVolumeUnit(string unit)
+        {
+            return unit.Equals("cc", StringComparison.OrdinalIgnoreCase) ||
+                   unit.Equals("%", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool ParseRangeNumbers(string numPart, string unitPart, string glt, out string ideal, out string limit)
+        {
+            ideal = "";
+            limit = "";
+
+            bool isGy = unitPart.Equals("Gy", StringComparison.OrdinalIgnoreCase);
+            string[] parts = numPart.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+
+            if (parts.Length == 1)
+            {
+                if (double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double singleVal))
+                {
+                    singleVal = Math.Truncate(singleVal * 1000.0) / 1000.0;
+                    if (isGy) singleVal *= 100.0;
+                    limit = singleVal.ToString("0.###", CultureInfo.InvariantCulture);
+                    return true;
+                }
+            }
+            else if (parts.Length == 2)
+            {
+                if (double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double rangeVal1) &&
+                    double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double rangeVal2))
+                {
+                    rangeVal1 = Math.Truncate(rangeVal1 * 1000.0) / 1000.0;
+                    rangeVal2 = Math.Truncate(rangeVal2 * 1000.0) / 1000.0;
+
+                    if (isGy)
+                    {
+                        rangeVal1 *= 100.0;
+                        rangeVal2 *= 100.0;
+                    }
+
+                    double min = Math.Min(rangeVal1, rangeVal2);
+                    double max = Math.Max(rangeVal1, rangeVal2);
+
+                    if (glt == "Greater")
+                    {
+                        limit = min.ToString("0.###", CultureInfo.InvariantCulture);
+                        ideal = max.ToString("0.###", CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        limit = max.ToString("0.###", CultureInfo.InvariantCulture);
+                        ideal = min.ToString("0.###", CultureInfo.InvariantCulture);
+                    }
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+}
