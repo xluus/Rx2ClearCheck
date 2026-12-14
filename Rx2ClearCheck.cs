@@ -15,6 +15,13 @@ using VMS.TPS.Common.Model.Types;
 //     Copyright (c) 2026 Xueyan Lu. All rights reserved.
 // </copyright>
 // <author>Xueyan Lu</author>
+// DISCLAIMER:
+//   This script is provided "AS IS", without warranty of any kind, express or implied.
+//   It is not a cleared or certified medical device. Anyone who uses, modifies, or deploys
+//   this code assumes full responsibility for verifying all generated structures, contours,
+//   and outputs before any clinical use. The author assumes no responsibility or liability
+//   for any errors, omissions, data loss, or clinical consequences resulting from the use
+//   of this code.
 // <description>
 //     Exports Aria Draft Prescriptions to ClearCheck CSV format.
 //     Automatically handles Target/OAR routing, Gy->cGy conversion, and 
@@ -31,7 +38,7 @@ using VMS.TPS.Common.Model.Types;
 [assembly: AssemblyDescription("Exports Aria Draft Prescriptions to ClearCheck CSV")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("Xueyan Lu")]
-[assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
+[assembly: AssemblyCopyright("Copyright Â© 2026 Xueyan Lu (MIT License)")]
 [assembly: AssemblyProduct("ESAPI Prescriptions Export")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
