@@ -7,6 +7,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using VMS.TPS.Common.Model.API;
 using VMS.TPS.Common.Model.Types;
 
@@ -38,28 +40,30 @@ using VMS.TPS.Common.Model.Types;
 //   from the use or inability to use this script or its outputs.
 // ==============================================================================
 // <description>
-//     Exports Aria Draft Prescriptions to ClearCheck CSV format.
-//     Automatically handles Target/OAR routing, Gy->cGy conversion, and 
+//     Exports Aria Draft and Approved Prescriptions to ClearCheck CSV format.
+//     Prompts a multi-select dialog when multiple prescriptions exist.
+//     Automatically handles Target/OAR routing, Gy->cGy conversion, and
 //     complex FreeText constraint parsing (Dose, Volume, MVS constraints).
 // </description>
 // <history>
 //     v1.0.0.1 - 2026-11-03 - Initial Release.
+//     v1.1.0.0 - 2026-12-17 - Support Draft and Approved prescriptions, multi-select WPF dialog, and collision-safe filenames.
 // </history>
 // ==============================================================================
 
 // TODO: Replace the following version attributes by creating AssemblyInfo.cs. You can do this in the properties of the Visual Studio project.
 // --- THESE TAGS BAKE THE INFO INTO THE COMPILED .DLL FILE ---
-[assembly: AssemblyTitle("Rx2ClearCheck")]
-[assembly: AssemblyDescription("Exports Aria Draft Prescriptions to ClearCheck CSV")]
+[assembly: AssemblyTitle("Rx2ClearCheck_AllRx")]
+[assembly: AssemblyDescription("Exports Aria Draft and Approved Prescriptions to ClearCheck CSV")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("Xueyan Lu")]
 [assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
 [assembly: AssemblyProduct("ESAPI Prescriptions Export")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
-[assembly: AssemblyVersion("1.0.0.1")]
-[assembly: AssemblyFileVersion("1.0.0.1")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 
 namespace VMS.TPS
@@ -76,7 +80,7 @@ namespace VMS.TPS
                     return;
                 }
 
-                List<RTPrescription> draftPrescriptions = new List<RTPrescription>();
+                List<PrescriptionItem> eligiblePrescriptions = new List<PrescriptionItem>();
                 foreach (var course in context.Patient.Courses)
                 {
                     if (course.TreatmentPhases != null)
@@ -87,9 +91,21 @@ namespace VMS.TPS
                             {
                                 foreach (var rx in phase.Prescriptions)
                                 {
-                                    if (rx.Status.ToString().Equals("Draft", StringComparison.OrdinalIgnoreCase))
+                                    string statusStr = rx.Status.ToString();
+                                    if (statusStr.Equals("Draft", StringComparison.OrdinalIgnoreCase) ||
+                                        statusStr.Equals("Approved", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        draftPrescriptions.Add(rx);
+                                        string rxName = !string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id;
+                                        string courseId = course.Id ?? "";
+                                        string doseSummary = BuildRxDoseSummary(rx);
+                                        eligiblePrescriptions.Add(new PrescriptionItem
+                                        {
+                                            Prescription = rx,
+                                            CourseId = courseId,
+                                            RxName = rxName,
+                                            Status = statusStr,
+                                            DoseSummary = doseSummary
+                                        });
                                     }
                                 }
                             }
@@ -97,20 +113,41 @@ namespace VMS.TPS
                     }
                 }
 
-                if (draftPrescriptions.Count == 0)
+                if (eligiblePrescriptions.Count == 0)
                 {
-                    MessageBox.Show("No Draft prescriptions found for this patient's courses.");
+                    MessageBox.Show("No Draft or Approved prescriptions found for this patient's courses.");
                     return;
                 }
 
+                List<PrescriptionItem> selectedPrescriptions = eligiblePrescriptions;
+                if (eligiblePrescriptions.Count > 1)
+                {
+                    selectedPrescriptions = ShowPrescriptionSelectionDialog(context.Patient.Id, eligiblePrescriptions);
+                    if (selectedPrescriptions == null || selectedPrescriptions.Count == 0)
+                    {
+                        return;
+                    }
+                }
+
+                Dictionary<string, int> cleanRxNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in selectedPrescriptions)
+                {
+                    string cleanName = SanitizeFileName(item.RxName);
+                    if (cleanRxNameCounts.ContainsKey(cleanName)) cleanRxNameCounts[cleanName]++;
+                    else cleanRxNameCounts[cleanName] = 1;
+                }
+
+                HashSet<string> usedBaseFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string cleanPatientId = SanitizeFileName(context.Patient.Id);
                 string exportDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
                 int exportedCount = 0;
                 List<string> finalGlobalWarnings = new List<string>();
 
-                foreach (var rx in draftPrescriptions)
+                foreach (var item in selectedPrescriptions)
                 {
+                    RTPrescription rx = item.Prescription;
                     StringBuilder csv = new StringBuilder();
-                    string rxName = !string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id;
+                    string rxName = item.RxName;
                     List<string> localRxWarnings = new List<string>();
 
                     RTPrescriptionTarget primaryTarget = null;
@@ -329,13 +366,30 @@ namespace VMS.TPS
                         if (!finalGlobalWarnings.Contains(w)) finalGlobalWarnings.Add(w);
                     }
 
-                    string cleanRxName = string.Join("_", rxName.Split(Path.GetInvalidFileNameChars()));
-                    string filePath = Path.Combine(exportDirectory, $"{context.Patient.Id}_{cleanRxName}_ClearCheck.csv");
+                    string cleanRxName = SanitizeFileName(rxName);
+                    string baseFileName = $"{cleanPatientId}_{cleanRxName}";
+
+                    if (cleanRxNameCounts[cleanRxName] > 1)
+                    {
+                        string cleanCourseId = SanitizeFileName(item.CourseId);
+                        string cleanStatus = SanitizeFileName(item.Status);
+                        baseFileName = $"{cleanPatientId}_{cleanRxName}_{cleanCourseId}_{cleanStatus}";
+                    }
+
+                    string uniqueBaseFileName = baseFileName;
+                    int duplicateIndex = 2;
+                    while (!usedBaseFileNames.Add(uniqueBaseFileName))
+                    {
+                        uniqueBaseFileName = $"{baseFileName}_{duplicateIndex}";
+                        duplicateIndex++;
+                    }
+
+                    string filePath = Path.Combine(exportDirectory, $"{uniqueBaseFileName}_ClearCheck.csv");
                     File.WriteAllText(filePath, csv.ToString());
                     exportedCount++;
                 }
 
-                string msg = $"Successfully exported {exportedCount} Draft prescription(s) to your Documents of this Aria server.";
+                string msg = $"Successfully exported {exportedCount} prescription(s) to your Documents of this Aria server.";
 
                 if (finalGlobalWarnings.Count > 0)
                 {
@@ -350,6 +404,220 @@ namespace VMS.TPS
             {
                 MessageBox.Show($"CRASH REPORT: An unexpected error occurred.\n\n{ex.Message}\n\n{ex.StackTrace}", "Script Error");
             }
+        }
+
+        // --- Selection Dialog & Helper Models ---
+
+        private class PrescriptionItem
+        {
+            public RTPrescription Prescription { get; set; }
+            public string CourseId { get; set; }
+            public string RxName { get; set; }
+            public string Status { get; set; }
+            public string DoseSummary { get; set; }
+
+            public string DisplayLabel => $"{CourseId} | {RxName} | {Status} | {DoseSummary}";
+        }
+
+        private string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            return string.Join("_", name.Split(Path.GetInvalidFileNameChars()));
+        }
+
+        private string BuildRxDoseSummary(RTPrescription rx)
+        {
+            if (rx == null || rx.Targets == null) return "No target dose";
+
+            double minDose = double.MaxValue;
+            double maxDose = -1.0;
+            int? fractions = null;
+
+            foreach (var target in rx.Targets)
+            {
+                if (target.DosePerFraction != null && !double.IsNaN(target.DosePerFraction.Dose) && target.DosePerFraction.Dose > 0)
+                {
+                    double totalDose = target.DosePerFraction.Dose * target.NumberOfFractions;
+                    string unitStr = target.DosePerFraction.UnitAsString ?? "";
+                    if (unitStr.Replace(" ", "").Equals("Gy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        totalDose *= 100.0;
+                    }
+
+                    if (totalDose > 0)
+                    {
+                        if (totalDose < minDose) minDose = totalDose;
+                        if (totalDose > maxDose) maxDose = totalDose;
+                        if (!fractions.HasValue && target.NumberOfFractions > 0)
+                        {
+                            fractions = target.NumberOfFractions;
+                        }
+                    }
+                }
+            }
+
+            if (maxDose <= 0) return "No target dose";
+
+            string minStr = (Math.Truncate(minDose * 1000.0) / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+            string maxStr = (Math.Truncate(maxDose * 1000.0) / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+            string dosePart = Math.Abs(maxDose - minDose) < 1e-6 ? $"{maxStr} cGy" : $"{minStr}-{maxStr} cGy";
+
+            if (fractions.HasValue)
+            {
+                return $"{dosePart} / {fractions.Value} fx";
+            }
+
+            return dosePart;
+        }
+
+        private List<PrescriptionItem> ShowPrescriptionSelectionDialog(string patientId, List<PrescriptionItem> items)
+        {
+            Window dialog = new Window
+            {
+                Title = "Rx2ClearCheck — Select Prescriptions to Export",
+                Width = 680,
+                MinWidth = 520,
+                MinHeight = 300,
+                MaxHeight = 620,
+                SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                ResizeMode = ResizeMode.CanResize,
+                Background = Brushes.White
+            };
+
+            Grid rootGrid = new Grid { Margin = new Thickness(16) };
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            TextBlock headerText = new TextBlock
+            {
+                Text = $"Patient {patientId}: {items.Count} Draft/Approved prescriptions found. Select which prescription(s) to export:",
+                TextWrapping = TextWrapping.Wrap,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            Grid.SetRow(headerText, 0);
+            rootGrid.Children.Add(headerText);
+
+            Border listBorder = new Border
+            {
+                BorderBrush = new SolidColorBrush(Color.FromRgb(208, 215, 222)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8),
+                MaxHeight = 400
+            };
+
+            ScrollViewer scrollViewer = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+
+            StackPanel checkBoxPanel = new StackPanel();
+            List<CheckBox> checkBoxes = new List<CheckBox>();
+
+            foreach (var item in items)
+            {
+                CheckBox cb = new CheckBox
+                {
+                    Content = new TextBlock { Text = item.DisplayLabel },
+                    Tag = item,
+                    IsChecked = true,
+                    Margin = new Thickness(4, 5, 4, 5),
+                    FontSize = 13,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                checkBoxes.Add(cb);
+                checkBoxPanel.Children.Add(cb);
+            }
+
+            scrollViewer.Content = checkBoxPanel;
+            listBorder.Child = scrollViewer;
+            Grid.SetRow(listBorder, 1);
+            rootGrid.Children.Add(listBorder);
+
+            DockPanel buttonBar = new DockPanel
+            {
+                Margin = new Thickness(0, 14, 0, 0),
+                LastChildFill = false
+            };
+
+            StackPanel leftButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            Button selectAllBtn = new Button
+            {
+                Content = "Select All",
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            selectAllBtn.Click += (s, e) =>
+            {
+                foreach (var cb in checkBoxes) cb.IsChecked = true;
+            };
+
+            Button deselectAllBtn = new Button
+            {
+                Content = "Deselect All",
+                Padding = new Thickness(12, 6, 12, 6)
+            };
+            deselectAllBtn.Click += (s, e) =>
+            {
+                foreach (var cb in checkBoxes) cb.IsChecked = false;
+            };
+
+            leftButtons.Children.Add(selectAllBtn);
+            leftButtons.Children.Add(deselectAllBtn);
+            DockPanel.SetDock(leftButtons, Dock.Left);
+            buttonBar.Children.Add(leftButtons);
+
+            StackPanel rightButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            List<PrescriptionItem> result = null;
+
+            Button exportBtn = new Button
+            {
+                Content = "Export",
+                Padding = new Thickness(18, 6, 18, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                IsDefault = true
+            };
+            exportBtn.Click += (s, e) =>
+            {
+                List<PrescriptionItem> chosen = checkBoxes
+                    .Where(cb => cb.IsChecked == true)
+                    .Select(cb => (PrescriptionItem)cb.Tag)
+                    .ToList();
+
+                if (chosen.Count == 0)
+                {
+                    MessageBox.Show(dialog, "Please select at least one prescription to export.", "No Prescription Selected", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                result = chosen;
+                dialog.DialogResult = true;
+                dialog.Close();
+            };
+
+            Button cancelBtn = new Button
+            {
+                Content = "Cancel",
+                Padding = new Thickness(14, 6, 14, 6),
+                IsCancel = true
+            };
+
+            rightButtons.Children.Add(exportBtn);
+            rightButtons.Children.Add(cancelBtn);
+            DockPanel.SetDock(rightButtons, Dock.Right);
+            buttonBar.Children.Add(rightButtons);
+
+            Grid.SetRow(buttonBar, 2);
+            rootGrid.Children.Add(buttonBar);
+
+            dialog.Content = rootGrid;
+            bool? dialogResult = dialog.ShowDialog();
+            return dialogResult == true ? result : null;
         }
 
         // --- Helper Methods ---
