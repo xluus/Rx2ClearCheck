@@ -6,12 +6,12 @@
 
 ## Project Overview & Build Environment
 
-- **Goal:** Export all **`Draft`** status prescriptions for the currently open patient into **ClearCheck-compatible CSV** files saved to the ARIA server's Documents directory (`Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)`).
+- **Goal:** Export **`Draft`** and **`Approved`** status prescriptions for the currently open patient into **ClearCheck-compatible CSV** files saved to the ARIA server's Documents directory (`Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)`), prompting a multi-select WPF dialog when more than one eligible prescription is found.
 - **Entry Point:** Single-file ESAPI binary plug-in in `Rx2ClearCheck.cs` (`namespace VMS.TPS`, `public class Script`, `public void Execute(ScriptContext context)`).
 - **Project File:** `Rx2ClearCheck.csproj`
   - **Target Framework:** `.NET Framework 4.8` (`v4.8`)
   - **Platform:** `x64` (`Debug|x64`, `Release|x64`)
-  - **Output Assembly:** `Rx2ClearCheck.esapi.dll` (OutputPath: `..\..\plugins`)
+  - **Output Assembly:** `Rx2ClearCheck_AllRx.esapi.dll` (OutputPath: `..\..\plugins`)
   - **ESAPI References (`Private=False`):**
     - `C:\Program Files\Varian\RTM\18.1\esapi\API\VMS.TPS.Common.Model.API.dll`
     - `C:\Program Files\Varian\RTM\18.1\esapi\API\VMS.TPS.Common.Model.Types.dll`
@@ -34,6 +34,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using VMS.TPS.Common.Model.API;
 using VMS.TPS.Common.Model.Types;
 ```
@@ -46,40 +48,50 @@ Keep the copyright, clinical & legal disclaimer, description, and version histor
 - **Author:** `Xueyan Lu`
 - **Copyright:** `Copyright (c) 2026 Xueyan Lu. All rights reserved.`
 - **Clinical & Legal Disclaimer:** Not FDA-cleared, CE-marked, or certified as a medical device; not endorsed or supported by Varian Medical Systems or Radformation; provided `"AS IS"` without warranty; user/institution assumes sole responsibility for commissioning, clinical validation, QA, and independent verification of all exported prescriptions, dose/volume constraints, unit conversions, and ClearCheck CSV outputs prior to clinical use; author/contributors disclaim all liability.
-- **History:** Includes `v1.0.0.1 - 2026-11-03 - Initial Release.`
+- **History:** Includes `v1.0.0.1 - 2026-11-03 - Initial Release.` and `v1.1.0.0 - 2026-12-17 - Support Draft and Approved prescriptions, multi-select WPF dialog, and collision-safe filenames.`
 
 ### Assembly Attributes
 
 ```csharp
-[assembly: AssemblyTitle("Rx2ClearCheck")]
-[assembly: AssemblyDescription("Exports Aria Draft Prescriptions to ClearCheck CSV")]
+[assembly: AssemblyTitle("Rx2ClearCheck_AllRx")]
+[assembly: AssemblyDescription("Exports Aria Draft and Approved Prescriptions to ClearCheck CSV")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("Xueyan Lu")]
 [assembly: AssemblyProduct("ESAPI Prescriptions Export")]
 [assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
-[assembly: AssemblyVersion("1.0.0.1")]
-[assembly: AssemblyFileVersion("1.0.0.1")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 ```
 
 ---
 
 ## Functional Requirements
 
-### 1. Guard Checks, Course Traversal, Draft Filtering & Error Handling
+### 1. Guard Checks, Course Traversal, Status Filtering, Multi-Select UI & Error Handling
 
 - Wrap `Execute` in a `try/catch` block that displays a crash-report `MessageBox` titled `"Script Error"` on unhandled exceptions.
 - If `context.Patient == null`, show `"Please open a patient first."` and return.
 - Traverse `context.Patient.Courses` → `TreatmentPhases` → `Prescriptions`.
-- Export **only** prescriptions where `Status` equals `"Draft"` (case-insensitive); ignore `"Approved"` and all other statuses.
-- If no Draft prescriptions are found, show `"No Draft prescriptions found for this patient's courses."` and return.
-- Write one CSV file per Draft prescription to `MyDocuments` named:
-  ```text
-  {Patient.Id}_{cleanRxName}_ClearCheck.csv
-  ```
-  where `rxName` is `!string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id`, with invalid filename characters replaced by `"_"`.
+- Include **only** prescriptions where `Status` equals `"Draft"` or `"Approved"` (case-insensitive); exclude `History`, `Retired`, `Superseded`, and other statuses.
+- If no Draft or Approved prescriptions are found, show `"No Draft or Approved prescriptions found for this patient's courses."` and return.
+- If **more than one** eligible prescription is found, display a WPF multi-select dialog (`ShowPrescriptionSelectionDialog`):
+  - Lists each prescription as `{CourseId} | {RxName} | {Status} | {DoseSummary}` (e.g., `C1 | Prostate_78Gy | Approved | 7800 cGy / 39 fx`) inside a `TextBlock` (so underscores render literally rather than as WPF access keys).
+  - All prescriptions are **checked by default**.
+  - Includes **Select All**, **Deselect All**, **Export**, and **Cancel** buttons; clicking **Export** with 0 checked warns and keeps the dialog open; **Cancel** exits without exporting.
+- Write one CSV file per selected prescription to `MyDocuments`:
+  - Default filename when `cleanRxName` is unique among selected prescriptions:
+    ```text
+    {Patient.Id}_{cleanRxName}_ClearCheck.csv
+    ```
+  - When multiple selected prescriptions share the same `cleanRxName` (case-insensitive), disambiguate with Course ID and Status:
+    ```text
+    {Patient.Id}_{cleanRxName}_{cleanCourseId}_{cleanStatus}_ClearCheck.csv
+    ```
+    (and append `_2`, `_3`, etc. if a filename collision still occurs).
+  - `rxName` is `!string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id`, with invalid filename characters replaced by `"_"`.
 - Consolidate all export results, deduplicated warnings, and the clinical disclaimer into a **single combined `MessageBox`** displayed at the end of execution.
 
 ### 2. Units, Culture & Numeric Precision
@@ -226,7 +238,7 @@ For any FreeText constraint that does not match the allowed Type A / Type B patt
 
 - Maintain a per-prescription `HashSet<string>` keyed by each CSV row's content **after the first comma** (excluding `PriorityLevel`).
 - Skip duplicate rows and increment `PriorityLevel` only when a unique row is exported.
-- Deduplicate warning strings across all exported Draft prescriptions before displaying them.
+- Deduplicate warning strings across all exported prescriptions before displaying them.
 
 ### Final Summary `MessageBox`
 
@@ -234,7 +246,7 @@ Display a single `MessageBox` titled **`"Export Summary"`**:
 
 - **Base message:**
   ```text
-  Successfully exported {X} Draft prescription(s) to your Documents of this Aria server.
+  Successfully exported {X} prescription(s) to your Documents of this Aria server.
   ```
 - **When warnings exist**, append:
   ```text

@@ -1,10 +1,13 @@
 # Rx2ClearCheck (`Rx2ClearCheck`)
 
-A C# Eclipse Scripting API (ESAPI) script for **Varian ARIA / Eclipse v18.1** that exports **Draft** status prescriptions into **ClearCheck-compatible CSV** files saved directly to the ARIA server's `Documents` folder.
+A C# Eclipse Scripting API (ESAPI) script for **Varian ARIA / Eclipse v18.1** that exports **Draft** and **Approved** status prescriptions into **ClearCheck-compatible CSV** files saved directly to the ARIA server's `Documents` folder.
 
 ## Features
 
-* **Draft Prescription Filtering**: Traverses `Courses -> TreatmentPhases -> Prescriptions` and exports only prescriptions with `Status == Draft` (case-insensitive), ignoring `Approved` and other statuses.
+* **Draft & Approved Prescription Filtering + Multi-Select UI**:
+  * Traverses `Courses -> TreatmentPhases -> Prescriptions` and includes prescriptions with `Status == Draft` or `Status == Approved` (case-insensitive), excluding `History` / `Retired` / `Superseded` revisions.
+  * When more than one eligible prescription exists, displays a WPF selection dialog listing `Course ID | Rx Name | Status | Dose / Fractions` with all prescriptions checked by default, plus **Select All** / **Deselect All** controls.
+  * Uses `{PatientId}_{RxName}_ClearCheck.csv` by default, automatically appending `_{CourseId}_{Status}` (and a numeric suffix if still needed) when multiple selected prescriptions share the same name.
 * **Unit Normalization & Precision**: Converts `Gy` to `cGy` (`* 100`), uses `CultureInfo.InvariantCulture` (dot decimal separator), guards against `NaN`, and retains up to 3 decimal places (`Math.Truncate(val * 1000.0) / 1000.0` formatted as `0.###`).
 * **Structure Naming & Bilateral Splitting**:
   * Splits OARs matching both `kidney` and `each` (case-insensitive) into `Kidney_L` and `Kidney_R`.
@@ -23,7 +26,7 @@ A C# Eclipse Scripting API (ESAPI) script for **Varian ARIA / Eclipse v18.1** th
 ```text
 .
 ├── Rx2ClearCheck.cs                # Main ESAPI script source code
-├── Rx2ClearCheck.csproj            # Visual Studio project file (.NET 4.8, x64, ESAPI v18.1)
+├── Rx2ClearCheck.csproj            # Visual Studio project file (.NET 4.8, x64, outputs Rx2ClearCheck_AllRx.esapi.dll)
 ├── example_template_1.csv          # Sample / template ClearCheck CSV #1
 ├── example_template_2.csv          # Sample / template ClearCheck CSV #2
 ├── example_template_3.csv          # Sample / template ClearCheck CSV #3
