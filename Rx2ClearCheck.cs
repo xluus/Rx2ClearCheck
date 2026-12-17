@@ -15,13 +15,28 @@ using VMS.TPS.Common.Model.Types;
 //     Copyright (c) 2026 Xueyan Lu. All rights reserved.
 // </copyright>
 // <author>Xueyan Lu</author>
-// DISCLAIMER:
-//   This script is provided "AS IS", without warranty of any kind, express or implied.
-//   It is not a cleared or certified medical device. Anyone who uses, modifies, or deploys
-//   this code assumes full responsibility for verifying all generated structures, contours,
-//   and outputs before any clinical use. The author assumes no responsibility or liability
-//   for any errors, omissions, data loss, or clinical consequences resulting from the use
-//   of this code.
+// ==============================================================================
+// CLINICAL & LEGAL DISCLAIMER:
+//   This script is provided "AS IS", without warranty of any kind, express or
+//   implied, including but not limited to the warranties of merchantability,
+//   fitness for a particular purpose, or non-infringement.
+//
+//   NOT A MEDICAL DEVICE: This software is not FDA-cleared, CE-marked, or
+//   certified as a medical device by any regulatory authority, and is not
+//   endorsed or supported by Varian Medical Systems or Radformation.
+//
+//   USER RESPONSIBILITY: Any individual, clinician, medical physicist, or
+//   institution who downloads, compiles, modifies, deploys, or uses this script
+//   assumes sole and full responsibility for commissioning, clinical validation,
+//   quality assurance (QA), and independent verification of all exported
+//   prescriptions, dose/volume constraints, unit conversions, and ClearCheck CSV
+//   outputs prior to any clinical use.
+//
+//   LIMITATION OF LIABILITY: In no event shall the author(s) or contributors be
+//   liable for any clinical errors, treatment discrepancies, patient harm, data
+//   loss, or any direct, indirect, incidental, or consequential damages arising
+//   from the use or inability to use this script or its outputs.
+// ==============================================================================
 // <description>
 //     Exports Aria Draft Prescriptions to ClearCheck CSV format.
 //     Automatically handles Target/OAR routing, Gy->cGy conversion, and 
@@ -326,6 +341,8 @@ namespace VMS.TPS
                 {
                     msg += "\n\nUnidentified constraints below:\n" + string.Join("\n", finalGlobalWarnings);
                 }
+
+                msg += "\n\nDISCLAIMER: This script is not a certified medical device. The user assumes sole responsibility for independently verifying all exported prescriptions, constraints, and CSV outputs before any clinical use.";
 
                 MessageBox.Show(msg, "Export Summary");
             }

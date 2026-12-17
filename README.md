@@ -22,12 +22,23 @@ A C# Eclipse Scripting API (ESAPI) script for **Varian ARIA / Eclipse v18.1** th
 
 ```text
 .
-├── Rx2ClearCheck.cs                        # Main ESAPI script source code
-├── Rx2ClearCheck.csproj                    # Visual Studio project file
-├── VMS.TPS.Common.Model.API.dll    # ESAPI v18.1 API assembly reference
-├── VMS.TPS.Common.Model.Types.dll  # ESAPI v18.1 Types assembly reference
-├── samples/
-│   ├── example_template_1.csv      # Sample / template ClearCheck CSV #1
-│   └── example_template_2.csv      # Sample / template ClearCheck CSV #2
+├── Rx2ClearCheck.cs                # Main ESAPI script source code
+├── Rx2ClearCheck.csproj            # Visual Studio project file (.NET 4.8, x64, ESAPI v18.1)
+├── example_template_1.csv          # Sample / template ClearCheck CSV #1
+├── example_template_2.csv          # Sample / template ClearCheck CSV #2
+├── example_template_3.csv          # Sample / template ClearCheck CSV #3
+├── AGENTS.md                       # AI coding agent instructions & technical specification
 ├── LICENSE                         # MIT License
 └── README.md
+```
+
+## Clinical & Legal Disclaimer
+
+> [!WARNING]
+> **Not a Certified Medical Device — Independent Clinical Verification Required**
+
+This script is provided **"AS IS"**, without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, or non-infringement.
+
+- **Regulatory Status:** This software is **not** FDA-cleared, CE-marked, or certified as a medical device by any regulatory authority, and is not affiliated with, endorsed by, or supported by Varian Medical Systems or Radformation.
+- **Clinical Responsibility:** Any individual, clinician, medical physicist, or institution who downloads, compiles, modifies, deploys, or uses this script assumes **sole and full responsibility** for software commissioning, clinical validation, quality assurance (QA), and independent verification of all exported prescriptions, dose/volume constraints, unit conversions, and ClearCheck CSV outputs prior to any clinical use.
+- **Limitation of Liability:** In no event shall the author(s) or contributors be held liable for any clinical errors, treatment discrepancies, adverse clinical outcomes, patient harm, data loss, or damages of any kind arising from the use or misuse of this script or its outputs.
