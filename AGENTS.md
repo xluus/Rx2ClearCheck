@@ -16,7 +16,7 @@
     - `C:\Program Files\Varian\RTM\18.1\esapi\API\VMS.TPS.Common.Model.API.dll`
     - `C:\Program Files\Varian\RTM\18.1\esapi\API\VMS.TPS.Common.Model.Types.dll`
 - **Sample Templates:** `example_template_1.csv`, `example_template_2.csv`, `example_template_3.csv` (ClearCheck reference templates in repo root).
-- **Safety Rule:** Never commit patient-identifiable data (PHI) or clinic-specific secrets/overrides into this public repository. Always preserve the clinical & legal disclaimer in source comments, `README.md`, and the runtime summary `MessageBox`.
+- **Safety Rule:** Never commit patient-identifiable data (PHI) or clinic-specific secrets/overrides into this public repository. Always preserve the clinical & legal disclaimer in source comments and `README.md`.
 
 ---
 
@@ -80,7 +80,7 @@ Keep the copyright, clinical & legal disclaimer, description, and version histor
   {Patient.Id}_{cleanRxName}_ClearCheck.csv
   ```
   where `rxName` is `!string.IsNullOrEmpty(rx.Name) ? rx.Name : rx.Id`, with invalid filename characters replaced by `"_"`.
-- Consolidate all export results, deduplicated warnings, and the clinical disclaimer into a **single combined `MessageBox`** displayed at the end of execution.
+- Consolidate all export results and deduplicated warnings into a **single combined `MessageBox`** displayed at the end of execution.
 
 ### 2. Units, Culture & Numeric Precision
 
@@ -242,10 +242,4 @@ Display a single `MessageBox` titled **`"Export Summary"`**:
 
   Unidentified constraints below:
   <warning lines>
-  ```
-- **Clinical disclaimer footer (always appended):**
-  ```text
-
-
-  DISCLAIMER: This script is not a certified medical device. The user assumes sole responsibility for independently verifying all exported prescriptions, constraints, and CSV outputs before any clinical use.
   ```

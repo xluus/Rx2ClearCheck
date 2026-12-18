@@ -342,8 +342,6 @@ namespace VMS.TPS
                     msg += "\n\nUnidentified constraints below:\n" + string.Join("\n", finalGlobalWarnings);
                 }
 
-                msg += "\n\nDISCLAIMER: This script is not a certified medical device. The user assumes sole responsibility for independently verifying all exported prescriptions, constraints, and CSV outputs before any clinical use.";
-
                 MessageBox.Show(msg, "Export Summary");
             }
             catch (Exception ex)
